@@ -5,6 +5,8 @@ import ostromoukhov.DelaunayTriangulator.Triangulation;
 import ostromoukhov.OstromoukhovDitherer.EdgeSymmetryMode;
 
 import javax.imageio.ImageIO;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
@@ -15,11 +17,12 @@ public final class Main {
 	public static void main(String[] args) throws IOException {
 		if (args.length < 2) {
 			System.err.println(
-					"Usage: java ostromoukhov.Main <input.png> <output.png> [points] [lloydIter] [symmetryMode] [seed] [wireframe] [contrast] [gamma] [output.pdf]");
+					"Usage: java ostromoukhov.Main <input.png> <output.png> [points] [lloydIter] [symmetryMode] [seed] [wireframe] [contrast] [gamma] [zoomPct] [output.pdf]");
 			System.err.println("  symmetryMode : AVERAGE | MIN | MAX (défaut: AVERAGE)");
 			System.err.println("  wireframe    : true | false (défaut: false)");
-			System.err.println("  contrast     : facteur de contraste >= 1.0 (défaut: 1.35)");
-			System.err.println("  gamma        : gamma tonal > 0 (défaut: 1.15, >1 assombrit les tons moyens/sombres)");
+			System.err.println("  contrast     : facteur de contraste >= 1.0 (défaut: 1.00)");
+			System.err.println("  gamma        : gamma tonal > 0 (défaut: 1.00, >1 assombrit les tons moyens/sombres)");
+			System.err.println("  zoomPct      : zoom en % avant traitement > 0 (défaut: 100)");
 			System.err.println("  output.pdf   : chemin PDF optionnel (défaut: <output.png> avec extension .pdf)");
 			System.exit(1);
 		}
@@ -33,22 +36,28 @@ public final class Main {
 				: EdgeSymmetryMode.AVERAGE;
 		long seed = args.length >= 6 ? Long.parseLong(args[5]) : 42L;
 		boolean drawWireframe = args.length >= 7 && Boolean.parseBoolean(args[6]);
-		double contrast = args.length >= 8 ? Double.parseDouble(args[7]) : 1.35;
-		double gamma = args.length >= 9 ? Double.parseDouble(args[8]) : 1.15;
-		File outputPdfFile = args.length >= 10 ? new File(args[9]) : replaceExtension(outputPngFile, ".pdf");
+		double contrast = args.length >= 8 ? Double.parseDouble(args[7]) : 1.00;
+		double gamma = args.length >= 9 ? Double.parseDouble(args[8]) : 1.00;
+		double zoomPct = args.length >= 10 ? Double.parseDouble(args[9]) : 100.0;
+		File outputPdfFile = args.length >= 11 ? new File(args[10]) : replaceExtension(outputPngFile, ".pdf");
+
+		if (zoomPct <= 0.0 || !Double.isFinite(zoomPct)) {
+			throw new IllegalArgumentException("zoomPct doit être strictement positif : " + zoomPct);
+		}
 
 		BufferedImage input = ImageIO.read(inputFile);
 		if (input == null) {
 			throw new IOException("Impossible de lire l'image : " + inputFile.getAbsolutePath());
 		}
 
-		int width = input.getWidth();
-		int height = input.getHeight();
+		BufferedImage workingInput = zoomImage(input, zoomPct / 100.0);
+		int width = workingInput.getWidth();
+		int height = workingInput.getHeight();
 
 		// 0. Conversion niveaux de gris + étirement des niveaux (8% noir / 92% blanc) +
 		// contraste/gamma
-		double[][] grayImage = toGrayscale(input);
-//		enhanceContrast(grayImage, 0.08, 0.92, contrast, gamma);
+		double[][] grayImage = toGrayscale(workingInput);
+		enhanceContrast(grayImage, 0.08, 0.92, contrast, gamma);
 
 		// 1. Génération du bruit bleu
 		List<Point2D> points = BlueNoiseGenerator.generate(width, height, targetPoints, lloydIterations, true, seed);
@@ -73,9 +82,32 @@ public final class Main {
 		VectorPdfExporter.exportPdf(outputPdfFile, grayImage, triangulation, symmetryMode, drawWireframe);
 
 		System.out.printf(
-				"OK -> PNG: %s | PDF: %s (%dx%d, %d points, %d triangles, mode=%s, contrast=%.2f, gamma=%.2f, wireframe=%s)%n",
-				outputPngFile.getPath(), outputPdfFile.getPath(), width, height, triangulation.points().size(),
-				triangulation.triangles().size(), symmetryMode, contrast, gamma, drawWireframe);
+				"OK -> PNG: %s | PDF: %s (%dx%d, zoom=%.1f%%, %d points, %d triangles, mode=%s, contrast=%.2f, gamma=%.2f, wireframe=%s)%n",
+				outputPngFile.getPath(), outputPdfFile.getPath(), width, height, zoomPct, triangulation.points()
+					.size(),
+				triangulation.triangles()
+					.size(),
+				symmetryMode, contrast, gamma, drawWireframe);
+	}
+
+	private static BufferedImage zoomImage(BufferedImage source, double zoomFactor) {
+		if (Math.abs(zoomFactor - 1.0) < 1e-9) {
+			return source;
+		}
+		int targetW = Math.max(1, (int) Math.round(source.getWidth() * zoomFactor));
+		int targetH = Math.max(1, (int) Math.round(source.getHeight() * zoomFactor));
+
+		BufferedImage resized = new BufferedImage(targetW, targetH, BufferedImage.TYPE_INT_ARGB);
+		Graphics2D g2 = resized.createGraphics();
+		try {
+			g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+			g2.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+			g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+			g2.drawImage(source, 0, 0, targetW, targetH, null);
+		} finally {
+			g2.dispose();
+		}
+		return resized;
 	}
 
 	/**
